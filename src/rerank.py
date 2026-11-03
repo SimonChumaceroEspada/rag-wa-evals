@@ -34,6 +34,13 @@ def llm_score_fn(q: str, docs: list[dict]) -> list[float]:
         tried.append(("router", os.getenv("FREELLMAPI_BASE_URL", "http://localhost:3001/v1"), key,
                       os.getenv("RERANK_MODEL", "gpt-oss-20b")))
     errs = []
+    # Orden de intentos configurable. Medido 2026-11-03 con el prompt real del
+    # rerank (20 pasajes): gemini-3.5-flash-lite tarda 16-24 s por llamada y
+    # agota RERANK_TIMEOUT (10 s) en casi todas las peticiones, así que el
+    # rerank nunca llegaba a ordenar nada; nemotron con effort=none responde en
+    # 0.6-2 s y ordena igual. Por eso NIM va primero.
+    order = [p.strip() for p in os.getenv("RERANK_ORDER", "nvidia,gemini,router").split(",")]
+    tried.sort(key=lambda t: order.index(t[0]) if t[0] in order else len(order))
     for name, base, k, model in tried:
         try:
             return _score_with(base, k, model, q, docs)

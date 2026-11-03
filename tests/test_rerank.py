@@ -107,11 +107,15 @@ def test_rerank_uses_fast_provider_first(monkeypatch):
     assert calls == [True], f"orden de proveedores {calls}: NIM con effort=none es rápido y fiable"
 
 
-def test_rerank_prefers_gemini_when_configured(monkeypatch):
+def test_rerank_uses_nim_before_gemini(monkeypatch):
     import src.rerank as r
 
+    # Medido 2026-11-03 con el prompt real del rerank (20 pasajes): flash-lite
+    # tarda 16-24 s y agota RERANK_TIMEOUT, mientras nemotron con effort=none
+    # responde en 0.6-2 s. Por eso NIM va primero aunque Gemini esté configurado.
+    monkeypatch.setenv("RERANK_ORDER", "nvidia,gemini,router")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
-    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     monkeypatch.setenv("FREELLMAPI_API_KEY", "fr")
     calls = []
@@ -122,29 +126,49 @@ def test_rerank_prefers_gemini_when_configured(monkeypatch):
 
     monkeypatch.setattr(r, "_score_with", spy)
     r.llm_score_fn("q", [{"text": "a"}])
-    assert "generativelanguage" in calls[0], f"gemini debía ir primero, orden: {calls}"
-    assert len(calls) == 1, f"gemini contestó y aun así probó otro: {calls}"
+    assert "nvidia" in calls[0], f"nim debía ir primero, orden: {calls}"
+    assert len(calls) == 1, f"nim contestó y aun así probó otro: {calls}"
 
 
-def test_rerank_falls_back_when_gemini_fails(monkeypatch):
+def test_rerank_order_is_configurable(monkeypatch):
     import src.rerank as r
 
+    monkeypatch.setenv("RERANK_ORDER", "gemini,nvidia,router")
     monkeypatch.setenv("GEMINI_API_KEY", "gk")
-    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
     monkeypatch.setenv("NVIDIA_API_KEY", "nv")
     monkeypatch.setenv("FREELLMAPI_API_KEY", "fr")
     calls = []
 
     def spy(base, key, model, q, docs):
         calls.append(base)
-        if "generativelanguage" in base:
+        return [1.0] * len(docs)
+
+    monkeypatch.setattr(r, "_score_with", spy)
+    r.llm_score_fn("q", [{"text": "a"}])
+    assert "generativelanguage" in calls[0], f"RERANK_ORDER no se respetó: {calls}"
+
+
+def test_rerank_falls_back_when_nim_fails(monkeypatch):
+    import src.rerank as r
+
+    monkeypatch.setenv("RERANK_ORDER", "nvidia,gemini,router")
+    monkeypatch.setenv("GEMINI_API_KEY", "gk")
+    monkeypatch.setenv("GEMINI_CHAT_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nv")
+    monkeypatch.setenv("FREELLMAPI_API_KEY", "fr")
+    calls = []
+
+    def spy(base, key, model, q, docs):
+        calls.append(base)
+        if "nvidia" in base:
             raise RuntimeError("429")
         return [1.0] * len(docs)
 
     monkeypatch.setattr(r, "_score_with", spy)
     scores = r.llm_score_fn("q", [{"text": "a"}])
     assert scores == [1.0], "debía degradar al siguiente proveedor"
-    assert "generativelanguage" in calls[0] and "nvidia" in calls[1], f"orden: {calls}"
+    assert "nvidia" in calls[0] and "generativelanguage" in calls[1], f"orden: {calls}"
 
 
 def test_rerank_skips_gemini_without_model(monkeypatch):
