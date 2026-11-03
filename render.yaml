@@ -19,3 +19,15 @@ services:
         value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NIM_EMBED_MODEL
         value: nvidia/nemotron-3-embed-1b
+      # Latencia (medido 2026-11-03): flash-lite tarda 16-24 s por llamada con
+      # el prompt real de /ask, y LLM_TIMEOUT=25 dejaba que una petición lenta
+      # quemara 25 s antes de que corriera el fallback de 0.7 s. 2.5-flash
+      # responde en 2.9-3.8 s con el mismo prompt.
+      - key: GEMINI_CHAT_MODEL
+        value: gemini-2.5-flash
+      - key: LLM_TIMEOUT
+        value: "12"
+      - key: RERANK_TIMEOUT
+        value: "5"
+      - key: RERANK_ORDER
+        value: nvidia,gemini,router
