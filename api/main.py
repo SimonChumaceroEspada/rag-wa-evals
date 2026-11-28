@@ -142,6 +142,13 @@ IDENTITY = {
         "Legal), citing the source."
     ),
 }
+# El proveedor de embeddings es un punto único de falla: si se cae o retiran el
+# modelo (pasó el 2026-11-23 con nemotron-3-embed-1b), el usuario debe leer una
+# causa, no "Failed to fetch".
+EMBED_DOWN = {
+    "es": "El servicio de búsqueda (embeddings) no está disponible ahora. Reintenta en unos minutos.",
+    "en": "The search service (embeddings) is unavailable right now. Retry in a few minutes.",
+}
 # Preguntas sobre el propio asistente. Deliberadamente acotado para no secuestrar
 # preguntas reales del corpus.
 IDENTITY_RE = re.compile(
@@ -268,7 +275,13 @@ def ask(q: str, lang: str = "en"):
     col = f"docs_{lang}"
     t0 = time.perf_counter()
     client = get_client()
-    qvec = embed([q])[0]
+    try:
+        qvec = embed([q], input_type="query")[0]
+    except Exception as e:
+        # Un 500 lanzado sin cabeceras CORS el navegador lo muestra como
+        # "Failed to fetch", que culpa al usuario. Mejor un error legible.
+        print(f"ask: embed falló ({e.__class__.__name__}): {e}")
+        raise HTTPException(503, EMBED_DOWN[lang])
     t1 = time.perf_counter()
     try:
         from src.hybrid import hybrid_search
