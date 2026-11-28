@@ -18,7 +18,7 @@ services:
       - key: NIM_CHAT_MODEL
         value: nvidia/nemotron-3.5-lightning-30b-a3b
       - key: NIM_EMBED_MODEL
-        value: nvidia/nemotron-3-embed-1b
+        value: nvidia/nemotron-3.5-embed-1b
       # Latencia (medido 2026-11-03): flash-lite tarda 16-24 s por llamada con
       # el prompt real de /ask, y LLM_TIMEOUT=25 dejaba que una petición lenta
       # quemara 25 s antes de que corriera el fallback de 0.7 s. 2.5-flash

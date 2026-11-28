@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import os
 import pathlib
+import re
 import uuid
 
 from dotenv import load_dotenv
@@ -71,6 +72,64 @@ def read_doc_text(path: pathlib.Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+_SENT = re.compile(r"(?<=[.!?])\s+")
+MIN_SPLIT_CHARS = 300
+
+
+def _pid(text: str) -> str:
+    return str(uuid.UUID(hex=hashlib.md5(text.encode()).hexdigest()))
+
+
+def _split_half(t: str) -> tuple[str, str]:
+    """Parte un texto en dos por el borde de frase más cercano al medio."""
+    mid = len(t) // 2
+    best = None
+    for m in _SENT.finditer(t):
+        if m.end() < MIN_SPLIT_CHARS or len(t) - m.end() < MIN_SPLIT_CHARS:
+            continue
+        if best is None or abs(m.end() - mid) < abs(best - mid):
+            best = m.end()
+    if best is None:
+        best = t.rfind(" ", 0, mid) or mid
+    return t[:best].strip(), t[best:].strip()
+
+
+def embed_items(client: QdrantClient, col: str, items: list, depth: int = 0) -> int:
+    """Embebe y sube items; sobrevive al filtro de contenido de NVIDIA (422).
+
+    Es un filtro externo: rechaza textos benignos (una política de privacidad
+    sintética por enumerar "name, email, company"). Si rechaza el lote, se parte
+    a la mitad; si rechaza un pasaje suelto, se parte ese pasaje. Solo se
+    descarta lo irreducible. Devuelve cuántos puntos subió.
+    """
+    try:
+        vecs = embed([c for _, c, _ in items], input_type="passage")
+    except Exception as e:
+        if len(items) > 1:
+            mid = len(items) // 2
+            print(f"ingest: lote rechazado ({e.__class__.__name__}), lo parto en dos")
+            return embed_items(client, col, items[:mid], depth) + embed_items(
+                client, col, items[mid:], depth
+            )
+        pid, t, s = items[0]
+        if depth < 5 and len(t) > MIN_SPLIT_CHARS:
+            a, b = _split_half(t)
+            print(f"ingest: {s}: pasaje rechazado ({len(t)} chars), lo parto por una frase")
+            return embed_items(client, col, [(_pid(a), a, s)], depth + 1) + embed_items(
+                client, col, [(_pid(b), b, s)], depth + 1
+            )
+        print(f"ingest: {s}: descarto un pasaje de {len(t)} chars (filtro de contenido)")
+        return 0
+    client.upsert(
+        collection_name=col,
+        points=[
+            PointStruct(id=pid, vector=v, payload={"text": c, "source": s})
+            for (pid, c, s), v in zip(items, vecs)
+        ],
+    )
+    return len(items)
+
+
 LANG_DIRS = {
     # EN: demo legacy + los 26 PDFs originales del corpus Acme.
     "en": ["data/en", "data/acme"],
@@ -119,17 +178,10 @@ def ingest_lang(lang: str):
             pid = str(uuid.UUID(hex=hashlib.md5(c.encode()).hexdigest()))
             items.append((pid, c, f.name))
     print(f"{col}: {len(items)} chunks de {n_files} files (provider={provider()})")
+    uploaded = 0
     for i in range(0, len(items), 32):  # batching: 1 request por lote
-        batch = items[i : i + 32]
-        vecs = embed([c for _, c, _ in batch])
-        client.upsert(
-            collection_name=col,
-            points=[
-                PointStruct(id=pid, vector=v, payload={"text": c, "source": s})
-                for (pid, c, s), v in zip(batch, vecs)
-            ],
-        )
-    print(f"{col}: upserted {len(items)} points")
+        uploaded += embed_items(client, col, items[i : i + 32])
+    print(f"{col}: upserted {uploaded} points")
 
 
 if __name__ == "__main__":
