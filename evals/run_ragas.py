@@ -11,6 +11,7 @@ LLM-as-judge real (Ragas) y se compara contra este baseline.
 
 import datetime
 import json
+import os
 import pathlib
 import re
 import sys
@@ -40,11 +41,22 @@ def tokens(s: str) -> set:
 
 
 def qdrant_up() -> bool:
+    """¿Responde el Qdrant configurado? Local por defecto, Cloud si hay QDRANT_URL.
+
+    Antes probaba localhost:6333 a secas: con Docker apagado caía a
+    heuristic-offline aunque el .env apuntara a Qdrant Cloud, y el run
+    "medía" sin medir nada real.
+    """
     import urllib.request
 
+    url = (os.getenv("QDRANT_URL", "") or "http://localhost:6333").rstrip("/")
+    req = urllib.request.Request(f"{url}/collections")
+    key = (os.getenv("QDRANT_API_KEY", "") or "").strip()
+    if key:
+        req.add_header("api-key", key)
     try:
-        with urllib.request.urlopen("http://localhost:6333/collections", timeout=2):
-            return True
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status == 200
     except Exception:
         return False
 
@@ -166,7 +178,9 @@ def judge_faithfulness(q: str, ctx: str, answer: str, base_url: str = "", api_ke
 
 def main():
     import argparse
+    from dotenv import load_dotenv
 
+    load_dotenv()  # QDRANT_URL/keys: sin esto qdrant_up() solo ve el default local
     ap = argparse.ArgumentParser()
     ap.add_argument("--judge", action="store_true", help="califica con juez LLM")
     ap.add_argument("--n", type=int, default=0, help="solo primeras N (0=todas)")
