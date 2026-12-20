@@ -59,3 +59,45 @@ def test_system_prompt_marks_question_untrusted(monkeypatch):
     )
     m.llm_answer("hola", "es", "[1] ctx")
     assert "untrusted" in seen["system"].lower(), "el prompt debe marcar la pregunta como no confiable"
+
+
+def test_ask_falls_back_to_bm25_when_embed_fails(monkeypatch):
+    """Si embeddings cae (p. ej. 400 DEGRADED en NIM), /ask responde con BM25 en vez de 503."""
+    import types
+    import src.hybrid as h
+    import src.rerank as rr
+
+    m._ASK_CACHE.clear()
+    monkeypatch.setattr(m, "get_client", lambda: types.SimpleNamespace(
+        retrieve=lambda collection_name, ids: [
+            types.SimpleNamespace(id="id1", payload={"text": "Enterprise SLA uptime is 99.9%.", "source": "SLA.pdf"})
+        ]
+    ))
+    monkeypatch.setattr(m, "embed", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("DEGRADED")))
+    monkeypatch.setattr(h, "get_index", lambda lang, client: {"dummy": True})
+    monkeypatch.setattr(h, "search_bm25", lambda idx, q, k=20: [("id1", 5.0)])
+    monkeypatch.setattr(rr, "rerank", lambda q, cands, top_n=5: cands[:top_n])
+    monkeypatch.setattr(m, "llm_answer", lambda q, lang, ctx: "Enterprise gets 99.9% uptime [1].")
+
+    r = client.get("/ask", params={"q": "What uptime does Enterprise get?", "lang": "en"})
+    assert r.status_code == 200, f"esperaba 200 con fallback BM25, dio {r.status_code}: {r.text}"
+    d = r.json()
+    assert "99.9%" in d["answer"]
+    assert d["sources"] and d["sources"][0]["source"] == "SLA.pdf"
+    assert ("what uptime does enterprise get?", "en") not in m._ASK_CACHE, (
+        "no se debe cachear indefinidamente una respuesta degradada (sin embeddings)"
+    )
+
+
+def test_ask_returns_503_when_embed_and_bm25_both_fail(monkeypatch):
+    """Solo devuelve 503 si embeddings Y el fallback BM25 fallan."""
+    import src.hybrid as h
+
+    m._ASK_CACHE.clear()
+    monkeypatch.setattr(m, "get_client", lambda: object())
+    monkeypatch.setattr(m, "embed", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("DEGRADED")))
+    monkeypatch.setattr(h, "get_index", lambda lang, client: (_ for _ in ()).throw(RuntimeError("Qdrant down")))
+
+    r = client.get("/ask", params={"q": "unique failure query 12345", "lang": "en"})
+    assert r.status_code == 503
+    assert "embeddings" in r.json()["detail"].lower()

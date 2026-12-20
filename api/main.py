@@ -275,31 +275,59 @@ def ask(q: str, lang: str = "en"):
     col = f"docs_{lang}"
     t0 = time.perf_counter()
     client = get_client()
+    embed_ok = True
     try:
         qvec = embed([q], input_type="query")[0]
     except Exception as e:
-        # Un 500 lanzado sin cabeceras CORS el navegador lo muestra como
-        # "Failed to fetch", que culpa al usuario. Mejor un error legible.
-        print(f"ask: embed falló ({e.__class__.__name__}): {e}")
-        raise HTTPException(503, EMBED_DOWN[lang])
+        # Si el proveedor de embeddings cae (p. ej. 400 DEGRADED o 410 en NIM),
+        # degradamos a BM25 sobre los payloads de Qdrant en vez de tumbar /ask con 503.
+        embed_ok = False
+        qvec = None
+        print(f"ask: embed falló ({e.__class__.__name__}): {e}; uso fallback BM25")
     t1 = time.perf_counter()
-    try:
-        from src.hybrid import hybrid_search
-        from src.rerank import rerank
+    if embed_ok:
+        try:
+            from src.hybrid import hybrid_search
+            from src.rerank import rerank
 
-        cands = hybrid_search(client, lang, qvec, q, k_dense=10, k_bm25=10, k_final=20)
-        sources = rerank(q, cands, top_n=5)
-    except Exception as e:
-        print(f"hybrid falló ({e.__class__.__name__}), fallback denso")
-        hits = client.query_points(collection_name=col, query=qvec, limit=5).points
-        sources = [
-            {
-                "text": h.payload.get("text", ""),
-                "source": h.payload.get("source", ""),
-                "score": h.score,
-            }
-            for h in hits
-        ]
+            cands = hybrid_search(client, lang, qvec, q, k_dense=10, k_bm25=10, k_final=20)
+            sources = rerank(q, cands, top_n=5)
+        except Exception as e:
+            print(f"hybrid falló ({e.__class__.__name__}), fallback denso")
+            hits = client.query_points(collection_name=col, query=qvec, limit=5).points
+            sources = [
+                {
+                    "text": h.payload.get("text", ""),
+                    "source": h.payload.get("source", ""),
+                    "score": h.score,
+                }
+                for h in hits
+            ]
+    else:
+        try:
+            from src.hybrid import get_index, search_bm25
+            from src.rerank import rerank
+
+            idx = get_index(lang, client)
+            bm25_hits = search_bm25(idx, q, k=20)
+            ids = [i for i, _ in bm25_hits]
+            found = (
+                {str(p.id): p for p in client.retrieve(collection_name=col, ids=ids)}
+                if ids else {}
+            )
+            cands = [
+                {
+                    "text": found[i].payload.get("text", ""),
+                    "source": found[i].payload.get("source", ""),
+                    "score": score,
+                }
+                for i, score in bm25_hits
+                if i in found
+            ]
+            sources = rerank(q, cands, top_n=5) if cands else []
+        except Exception as e:
+            print(f"ask: fallback BM25 falló ({e.__class__.__name__}): {e}")
+            raise HTTPException(503, EMBED_DOWN[lang])
     t2 = time.perf_counter()
     context = "\n".join(f"[{i + 1}] {s['text']}" for i, s in enumerate(sources))
     answer = llm_answer(q, lang, context)
@@ -315,5 +343,6 @@ def ask(q: str, lang: str = "en"):
             "total": round(t3 - t0, 2),
         },
     }
-    _ASK_CACHE[key] = out
+    if embed_ok:
+        _ASK_CACHE[key] = out
     return out
